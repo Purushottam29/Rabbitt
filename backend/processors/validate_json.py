@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 # Load schema once
-SCHEMA_PATH = Path("backend/schemas/crm_schema.json")
+SCHEMA_PATH = Path(__file__).parent.parent / "schemas" / "crm_schema.json"
 
 with open(SCHEMA_PATH, "r") as f:
     CRM_SCHEMA = json.load(f)

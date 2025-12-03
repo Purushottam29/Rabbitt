@@ -1,6 +1,7 @@
 import json
 import subprocess
 import logging
+import requests
 from pathlib import Path
 
 from processors.preprocess import preprocess_text
@@ -10,7 +11,11 @@ from processors.preprocess import preprocess_text
 # -----------------------------
 logging.basicConfig(
     level=logging.INFO,
-    format="EXTRACT_LLM | %(levelname)s | %(message)s"
+    format="EXTRACT_LLM | %(levelname)s | %(message)s",
+    handlers=[
+        logging.FileHandler("backend.log"),
+        logging.StreamHandler()
+    ]
 )
 logger = logging.getLogger(__name__)
 
@@ -18,7 +23,7 @@ logger = logging.getLogger(__name__)
 # LOAD PROMPT TEMPLATE
 # -----------------------------
 def load_prompt_template():
-    prompt_path = Path("backend/prompts/extractor_prompt.txt")
+    prompt_path = Path(__file__).parent.parent / "prompts" / "extractor_prompt.txt"
 
     if not prompt_path.exists():
         raise FileNotFoundError(f"Prompt file not found at: {prompt_path}")
@@ -28,33 +33,26 @@ def load_prompt_template():
 
 
 # -----------------------------
-# LLM EXECUTION (OLLAMA)
+# LLM EXECUTION (OLLAMA API)
 # -----------------------------
 def call_ollama(prompt: str) -> str:
     """
-    Calls the local Llama3.1:8b model using Ollama.
+    Calls the local Llama3.1:8b model using Ollama API.
     Returns the raw output string.
     """
 
     try:
-        process = subprocess.Popen(
-            ["ollama", "run", "llama3.1:8b"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True
+        response = requests.post(
+            "http://localhost:11434/api/generate",
+            json={
+                "model": "llama3.1:8b",
+                "prompt": prompt,
+                "stream": False
+            },
+            timeout=120
         )
-
-        stdout, stderr = process.communicate(prompt, timeout=120)
-
-        if stderr:
-            logger.error(f"Ollama stderr: {stderr}")
-
-        return stdout.strip()
-
-    except subprocess.TimeoutExpired:
-        logger.error("LLM call timed out.")
-        return "{}"
+        response.raise_for_status()
+        return response.json().get("response", "")
 
     except Exception as e:
         logger.exception(f"LLM call failed: {e}")
