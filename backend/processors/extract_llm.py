@@ -1,91 +1,119 @@
 import json
 import subprocess
 import logging
-import requests
 from pathlib import Path
+import time
+import re
 
 from processors.preprocess import preprocess_text
 
-# -----------------------------
-# LOGGER SETUP
-# -----------------------------
+# ==========================================
+# LOGGER CONFIG
+# ==========================================
 logging.basicConfig(
     level=logging.INFO,
-    format="EXTRACT_LLM | %(levelname)s | %(message)s",
-    handlers=[
-        logging.FileHandler("backend.log"),
-        logging.StreamHandler()
-    ]
+    format="EXTRACT_LLM | %(levelname)s | %(message)s"
 )
 logger = logging.getLogger(__name__)
 
-# -----------------------------
+
+# ==========================================
 # LOAD PROMPT TEMPLATE
-# -----------------------------
+# ==========================================
 def load_prompt_template():
-    prompt_path = Path(__file__).parent.parent / "prompts" / "extractor_prompt.txt"
-
-    if not prompt_path.exists():
-        raise FileNotFoundError(f"Prompt file not found at: {prompt_path}")
-
-    with open(prompt_path, "r", encoding="utf-8") as f:
-        return f.read()
-
-
-# -----------------------------
-# LLM EXECUTION (OLLAMA API)
-# -----------------------------
-def call_ollama(prompt: str) -> str:
     """
-    Calls the local Llama3.1:8b model using Ollama API.
-    Returns the raw output string.
+    Loads the extractor prompt template safely.
+    More resilient to weird working directories.
     """
-
     try:
-        response = requests.post(
-            "http://localhost:11434/api/generate",
-            json={
-                "model": "llama3.1:8b",
-                "prompt": prompt,
-                "stream": False
-            },
-            timeout=120
-        )
-        response.raise_for_status()
-        return response.json().get("response", "")
+        base_dir = Path(__file__).resolve().parents[1]
+        prompt_path = base_dir / "prompts" / "extractor_prompt.txt"
+
+        if not prompt_path.exists():
+            raise FileNotFoundError(f"Prompt file not found at: {prompt_path}")
+
+        with open(prompt_path, "r", encoding="utf-8") as f:
+            return f.read()
 
     except Exception as e:
-        logger.exception(f"LLM call failed: {e}")
-        return "{}"
+        logger.error(f"Failed to load prompt template: {e}")
+        raise
 
 
-# -----------------------------
-# JSON RECOVERY UTILITIES
-# -----------------------------
+# ==========================================
+# OLLAMA RUNNER WITH RETRIES
+# ==========================================
+def call_ollama(prompt: str, model: str = "llama3.1:8b") -> str:
+    """
+    Calls Ollama model locally with retry logic.
+    Returns raw string output.
+    """
+
+    max_retries = 3
+    retry_delay = 2
+
+    for attempt in range(1, max_retries + 1):
+        process = None
+        try:
+            logger.info(f"Running LLM (attempt {attempt}/{max_retries})...")
+
+            process = subprocess.Popen(
+                ["ollama", "run", model],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True
+            )
+
+            stdout, stderr = process.communicate(prompt, timeout=180)
+
+            # Only log stderr *if* process actually failed
+            if process.returncode != 0:
+                if stderr:
+                    logger.error(f"LLM Error: {stderr.strip()}")
+
+            return stdout.strip() if stdout else ""
+
+        except subprocess.TimeoutExpired:
+            logger.error("LLM timeout. Retrying… Terminating runaway process.")
+            if process:
+                process.kill()
+
+        except Exception as e:
+            logger.error(f"Ollama run failed: {e}")
+
+        time.sleep(retry_delay)
+
+    logger.error("All LLM attempts failed. Returning empty JSON.")
+    return "{}"
+
+
+# ==========================================
+# JSON RECOVERY — SAFER MODE
+# ==========================================
 def try_parse_json(raw_output: str):
     """
-    Attempts safe JSON parsing.
-    Recovers JSON even if LLM outputs extra text.
+    Extract JSON even if the model wraps it in text.
+    Uses regex to extract the biggest valid block.
     """
 
-    # 1. First try direct parsing
+    # Try direct JSON
     try:
         return json.loads(raw_output)
-    except:
+    except Exception:
         pass
 
-    # 2. Try extracting JSON substring
-    try:
-        start = raw_output.find("{")
-        end = raw_output.rfind("}") + 1
+    # Regex: capture the largest JSON-looking block
+    candidates = re.findall(r"\{(?:[^{}]|(?R))*\}", raw_output)
+    candidates = sorted(candidates, key=len, reverse=True)
 
-        if start != -1 and end != -1:
-            cleaned = raw_output[start:end]
-            return json.loads(cleaned)
-    except:
-        pass
+    for block in candidates:
+        try:
+            return json.loads(block)
+        except Exception:
+            continue
 
-    logger.error("Failed to parse JSON from LLM output.")
+    logger.error("LLM returned invalid JSON. Using fallback structure.")
     return {
         "contact": {},
         "company": {},
@@ -93,69 +121,75 @@ def try_parse_json(raw_output: str):
     }
 
 
-# -----------------------------
-# MAIN EXTRACTION FUNCTION
-# -----------------------------
-def extract_from_summary(meeting_text: str):
-    """
-    Full pipeline:
-    1. Preprocess input
-    2. Insert into prompt
-    3. LLM extraction (Ollama)
-    4. JSON correction & validation
-    """
-
-    logger.info("Starting extraction pipeline...")
-
-    # STEP 1 — CLEAN INPUT
-    cleaned_text = preprocess_text(meeting_text)
-    logger.info(f"Preprocessed text: {cleaned_text[:150]}...")
-
-    # STEP 2 — LOAD PROMPT TEMPLATE
-    try:
-        base_prompt = load_prompt_template()
-    except Exception as e:
-        logger.exception("Prompt loading failed.")
-        raise e
-
-    # STEP 3 — BUILD FINAL PROMPT
-    final_prompt = base_prompt.replace("{{MEETING_SUMMARY}}", cleaned_text)
-
-    # STEP 4 — CALL LLM
-    raw_output = call_ollama(final_prompt)
-    logger.info(f"Raw LLM Output: {raw_output[:150]}...")
-
-    # STEP 5 — PARSE JSON SAFELY
-    extracted = try_parse_json(raw_output)
-
-    # STEP 6 — FINAL STRUCTURE SAFETY
-    extracted = enforce_schema_safety(extracted)
-
-    logger.info("Extraction pipeline completed successfully.")
-    return extracted
-
-
-# -----------------------------
-# SCHEMA SAFETY ENFORCER
-# -----------------------------
+# ==========================================
+# SCHEMA SAFETY NET
+# ==========================================
 def enforce_schema_safety(extracted: dict):
     """
-    Ensures the returned structure ALWAYS has the 3 main sections
-    and no missing sub-keys crash your app.
+    Ensures structure is always valid:
+    {
+        "contact": {},
+        "company": {},
+        "deal": {}
+    }
+    And also ensures each value is a dict.
     """
 
-    safe_output = {
+    safe = {
         "contact": {},
         "company": {},
         "deal": {}
     }
 
-    for section in safe_output.keys():
-        if section not in extracted or not isinstance(extracted[section], dict):
-            safe_output[section] = {}
-            continue
+    for key in safe.keys():
+        if key in extracted and isinstance(extracted[key], dict):
+            safe[key] = extracted[key]
 
-        safe_output[section] = extracted[section]
+    return safe
 
-    return safe_output
+
+# ==========================================
+# MAIN PIPELINE
+# ==========================================
+def extract_from_summary(meeting_text: str):
+    """
+    Main end-to-end pipeline:
+        1. Preprocess text
+        2. Load prompt
+        3. Build final prompt
+        4. Call Ollama LLM
+        5. Parse JSON
+        6. Apply schema safety
+    """
+
+    logger.info("🚀 Extraction Pipeline Starting... let's cook")
+
+    # Step 1 — Clean text
+    try:
+        cleaned = preprocess_text(meeting_text)
+    except Exception as e:
+        logger.error(f"preprocess_text crashed: {e} — using raw text instead.")
+        cleaned = meeting_text
+
+    logger.info(f"Cleaned input preview: {cleaned[:150]}...")
+
+    # Step 2 — Load template
+    base_prompt = load_prompt_template()
+
+    # Step 3 — Insert meeting summary
+    final_prompt = base_prompt.replace("{{MEETING_SUMMARY}}", cleaned)
+
+    # Step 4 — Call LLM
+    raw_output = call_ollama(final_prompt)
+    logger.info(f"Raw LLM Output Preview: {raw_output[:150]}...")
+
+    # Step 5 — JSON recovery
+    extracted = try_parse_json(raw_output)
+
+    # Step 6 — Safe schema
+    extracted = enforce_schema_safety(extracted)
+
+    logger.info("✅ Extraction Pipeline Completed Successfully")
+
+    return extracted
 
