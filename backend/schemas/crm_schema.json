@@ -1,0 +1,36 @@
+{
+  "contact": {
+    "name": null,
+    "email": null,
+    "phone": null,
+    "designation": null,
+    "department": null,
+    "seniority": null,
+    "decision_maker": null,
+    "preferred_contact_method": null,
+    "timezone": null
+  },
+  "company": {
+    "name": null,
+    "industry": null,
+    "size": null,
+    "website": null,
+    "challenges": null,
+    "pain_points": null,
+    "tech_stack": null,
+    "competitors": null,
+    "budget_range": null
+  },
+  "deal": {
+    "title": null,
+    "value": null,
+    "currency": null,
+    "stage": null,
+    "timeline": null,
+    "decision_criteria": null,
+    "next_steps": null,
+    "competitors": null,
+    "notes": null
+  }
+}
+

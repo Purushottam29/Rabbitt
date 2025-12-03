@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.env
+.env
+.venv/
+venv/
+.Python
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Temp uploads
+/tmp/
+uploads/
+*.log
+
+# IDEs
+.vscode/
+.idea/
+
